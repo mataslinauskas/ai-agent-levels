@@ -42,4 +42,4 @@ A level counts once it is how you work most weeks. Anything less is a pilot. The
 
 ## Where the levels come from
 
-The levels and the 12 questions behind them come from Kenshi Arasaki's AI agent departments model. Kenshi is a co-founder of heyyyy, a 3-person team that runs its departments with AI agents. I turned his talk into a checklist with [Unpack](https://useunpack.com), a tool I'm building that turns a video or article into a skill like this one.
+The levels and the 12 questions behind them come from Kenshi Arasaki's AI agent departments model. Kenshi is a co-founder of heyyyy, a 3-person team that runs its departments with AI agents. I turned [his interview](https://www.youtube.com/watch?v=oYPrhYiPaMY) into a checklist with [Unpack](https://useunpack.com), a tool I'm building that turns a video or article into a skill like this one.
