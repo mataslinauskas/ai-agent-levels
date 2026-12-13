@@ -1,0 +1,32 @@
+{
+  "current": 2,
+  "memoryTier": 1,
+  "checked": "Sample data. Checked 13 Dec 2026 from 28 days of Claude Code logs. Last check, 6 Dec: level 1.",
+  "steps": {
+    "1": {
+      "label": "96 sessions in 28 days"
+    },
+    "2": {
+      "label": "6 skills in use"
+    },
+    "3": {
+      "pilot": true,
+      "label": "Pilot: 1 agent, 1 run"
+    }
+  },
+  "today": {
+    "title": "Today: level 2, with a pilot at 3",
+    "lines": [
+      "6 of your 11 skills were used in 3 of the last 4 weeks, and your agents updated CLAUDE.md in 9 sessions.",
+      "1 agent, weekly-report, runs by itself on Mondays, but it has run only once so far."
+    ]
+  },
+  "next": {
+    "title": "To reach level 3",
+    "lines": [
+      "An agent that runs without you is active in at least half of your weeks: 2 of 4, not 1.",
+      "Let weekly-report run 1 more Monday, then put your inbox-triage skill on a morning schedule."
+    ]
+  },
+  "tools": "Claude Code"
+}
