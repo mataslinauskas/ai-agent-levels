@@ -2,7 +2,10 @@
 // scan.mjs - reads this computer's AI tool logs (Claude Code, Codex, Cursor, Antigravity,
 // Gemini CLI) and prints the evidence for the 5 AI agent levels as JSON.
 // It reads timestamps, tool names, skill and command names, permission modes and file
-// paths. It never prints message text or file contents, and it sends nothing anywhere.
+// paths. It also reads your messages and the agents' replies, on this computer only, to
+// count how often you fix what an agent did and whether an agent works from its number.
+// It never prints message text or file contents, only counts and dates, and it sends
+// nothing anywhere.
 // Usage: node scan.mjs [--days 28] [--out evidence.json]
 
 import fs from 'node:fs';
@@ -41,6 +44,18 @@ const isOutwardName = (name) => {
   return /(^|_)(send|post|publish|reply|forward|share|invite|tweet|postmessage)(_|$)/i.test(verb) || /create_event|create_comment|add_comment/i.test(verb);
 };
 const isOutwardTool = (name) => name.startsWith('mcp__') && isOutwardName(name);
+// Words that mean you are fixing something, problems an agent reports about its own run,
+// tools and scripts that read a number, and the measurable words a skill can name.
+const FIX_RX = /\b(fix|fixed|fixing|wrong|broken|broke|undo|revert|reverted|roll ?back|mistake|incorrect|not right|does ?n[o']t work|did ?n[o']t work|messed|should ?n[o']t have|why did)\b/i;
+const PROBLEM_RX = /\b(could ?n[o']t|could not|failed to|unable to|was ?n[o']t able|not able to|could not be read|expired|permission denied|blocked by|did ?n[o']t (run|send|work|finish))\b/i;
+const DATA_RX = /analytics|run_report|stripe|search_?console|webmasters|\bgsc\b|ga4|posthog|mixpanel|amplitude|plausible|metric|stats|insight|report|dashboard|bigquery|kpi|numbers|scoreboard|funnel/i;
+const TERM_RX = /\b(mrr|arr|revenue|sales|clicks?|impressions?|sign-?ups?|visits?|visitors?|views?|users?|customers?|leads?|replies|reply rate|open rate|conversions?|conversion rate|bookings?|calls?|connections?|comments?|followers?|subscribers?|downloads?|installs?|traffic|position|ranking|indexed|spend|roas|cac|churn|tickets?|score)\b/gi;
+const SYSTEM_TAGS_RX = /<(system-reminder|task-notification|local-command-stdout|local-command-stderr|ide_selection|ide_opened_file|pasted_content|teammate-message)\b[^>]*>[\s\S]*?<\/\1[^>]*>/gi;
+const userText = (j) => {
+  const c = j && j.message && j.message.content;
+  const raw = typeof c === 'string' ? c : Array.isArray(c) ? c.filter((x) => x && x.type === 'text').map((x) => x.text || '').join('\n') : '';
+  return raw.replace(SYSTEM_TAGS_RX, ' ').slice(0, 3000).toLowerCase();
+};
 const TIER2_RX = /gbrain|mem0|memory|qdrant|chroma|pinecone|weaviate|pgvector|zep|letta|graphiti|supermemory|vector/i;
 const BUILTIN_CMDS = new Set(['clear', 'compact', 'model', 'login', 'logout', 'mcp', 'config', 'help', 'resume', 'init', 'review', 'cost', 'status', 'memory', 'permissions', 'hooks', 'agents', 'doctor', 'exit', 'context', 'export', 'rewind', 'add-dir', 'remote-control', 'fast', 'ide', 'vim', 'theme', 'usage', 'plugin', 'bug', 'feedback', 'terminal-setup', 'upgrade', 'release-notes', 'statusline', 'output-style', 'pr-comments', 'security-review', 'todos', 'bashes', 'privacy-settings', 'install-github-app', 'migrate-installer']);
 
@@ -63,6 +78,7 @@ async function readSession(file) {
     first: Infinity, last: 0, buckets: new Set(), days: new Set(), weeks: new Set(),
     tools: {}, skills: [], cmd0: null, task: null, promptHash: null, firstSkill: null, commands: new Set(), userSeen: false,
     outward: {}, memW: new Set(), memR: new Set(), worktree: false, subagents: 0, schedTools: 0,
+    written: new Set(), edits: [], userTexts: [], agentText: '', lastText: '', lastEvent: null, dataReads: 0,
   };
   const rl = readline.createInterface({ input: fs.createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity });
   for await (const line of rl) {
@@ -91,16 +107,34 @@ async function readSession(file) {
         if (c) { let h = 5381; for (const ch of c[1]) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0; s.promptHash = h.toString(36); }
       }
       s.userSeen = true;
+      // your own words, kept in memory only to look for fixes after an agent run
+      if (!line.includes('"isCompactSummary":true') && s.userTexts.length < 400) {
+        let j; try { j = JSON.parse(line); } catch {}
+        const txt = userText(j);
+        if (txt.trim() && !txt.includes('<command-name>') && !/^this session is being continued/.test(txt)) s.userTexts.push({ t, text: txt });
+      }
     }
+    if (line.includes('"type":"user"') && line.includes('"tool_use_id"')) s.lastEvent = line.includes('"is_error":true') ? 'toolError' : 'tool';
     if (line.includes('"type":"assistant"')) {
       const mm = /"model":"(claude-[^"]+)"/.exec(line); if (mm) s.models.add(mm[1]);
+      if (line.includes('"isApiErrorMessage":true')) s.lastEvent = 'apiError';
+      else if (line.includes('"type":"text"')) {
+        let j; try { j = JSON.parse(line); } catch {}
+        const c = j && j.message && j.message.content;
+        const txt = Array.isArray(c) ? c.filter((x) => x && x.type === 'text').map((x) => x.text || '').join('\n') : '';
+        if (txt.trim()) {
+          s.lastText = txt.slice(-2000); s.lastEvent = 'text';
+          if ((HEADLESS.has(s.entry) || s.scheduledOrigin) && s.agentText.length < 120_000) s.agentText += '\n' + txt.slice(0, 20_000);
+        }
+      }
     }
     if (!line.includes('"type":"tool_use"')) continue;
     for (const m of line.matchAll(/"type":"tool_use","id":"[^"]*","name":"([^"]+)","input":/g)) {
       const name = m[1];
       const snip = line.slice(m.index + m[0].length, m.index + m[0].length + 900);
       s.tools[name] = (s.tools[name] || 0) + 1;
-      if (name === 'Skill') { const k = /"skill":"([^"]+)"/.exec(snip); if (k) { const sk = k[1].toLowerCase(); s.skills.push(sk); if (!s.firstSkill) s.firstSkill = sk; } }
+      if (name.startsWith('mcp__') && DATA_RX.test(name)) s.dataReads++;
+      if (name === 'Skill') { const k = /"skill":"([^"]+)"/.exec(snip); if (k) { const sk = k[1].toLowerCase(); s.skills.push(sk); if (!s.firstSkill) s.firstSkill = sk; if (DATA_RX.test(sk)) s.dataReads++; } }
       else if (name === 'Agent' || name === 'Task') s.subagents++;
       else if (/^(CronCreate|ScheduleWakeup|RemoteTrigger)$/.test(name)) s.schedTools++;
       else if (name === 'EnterWorktree') s.worktree = true;
@@ -111,10 +145,15 @@ async function readSession(file) {
           const o = SHELL_OUT.exec(cmd);
           if (o) { const k = 'shell: ' + o[0].replace(/\s+/g, ' ').trim().slice(0, 30); s.outward[k] = (s.outward[k] || 0) + 1; }
           if (/git\s+worktree\s+add/.test(cmd)) s.worktree = true;
+          if (/\.(mjs|cjs|js|py|sh|ps1)\b/.test(cmd) && DATA_RX.test(cmd)) s.dataReads++;
         }
       } else if (/^(Write|Edit|MultiEdit|NotebookEdit|Read)$/.test(name)) {
         const f = /"(?:file_path|notebook_path)":"((?:[^"\\]|\\.)*)"/.exec(snip);
-        if (f) { const p = norm(unq(f[1])); if (MEM_RX(p)) (name === 'Read' ? s.memR : s.memW).add(p); }
+        if (f) {
+          const p = norm(unq(f[1]));
+          if (MEM_RX(p)) (name === 'Read' ? s.memR : s.memW).add(p);
+          else if (name !== 'Read') { s.written.add(p); if (s.edits.length < 2000) s.edits.push({ t, p }); }
+        }
       }
       if (isOutwardTool(name)) { const k = name.replace(/^mcp__/, '').replace(/__/g, ' '); s.outward[k] = (s.outward[k] || 0) + 1; }
     }
@@ -132,6 +171,7 @@ const blank = (tool, id, project) => ({
   first: Infinity, last: 0, buckets: new Set(), days: new Set(), weeks: new Set(),
   tools: {}, skills: [], cmd0: null, task: null, promptHash: null, firstSkill: null, commands: new Set(), userSeen: false,
   outward: {}, memW: new Set(), memR: new Set(), worktree: false, subagents: 0, schedTools: 0,
+  written: new Set(), edits: [], userTexts: [], agentText: '', lastText: '', lastEvent: null, dataReads: 0,
 });
 const touch = (s, t, fine = true) => {
   if (!(t >= SINCE) || t > NOW + 864e5) return false;
@@ -163,6 +203,11 @@ async function readCodexSession(file) {
       if (m) { const c = m[1].toLowerCase(); s.commands.add(c); if (!s.userSeen) s.cmd0 = c; }
       if (!s.userSeen) s.promptHash = hash(p.message);
       s.userSeen = true;
+      if (s.userTexts.length < 400) s.userTexts.push({ t: Date.parse(j.timestamp), text: p.message.slice(0, 3000).toLowerCase() });
+    }
+    if (j.type === 'event_msg' && p.type === 'agent_message' && typeof p.message === 'string' && p.message.trim()) {
+      s.lastText = p.message.slice(-2000); s.lastEvent = 'text';
+      if (s.agentText.length < 120_000) s.agentText += '\n' + p.message.slice(0, 20_000);
     }
     if (j.type !== 'response_item' || !/^(function_call|custom_tool_call|local_shell_call)$/.test(p.type)) continue;
     const name = p.name || p.type;
@@ -172,9 +217,14 @@ async function readCodexSession(file) {
       const o = SHELL_OUT.exec(args);
       if (o) { const k = 'shell: ' + o[0].replace(/\s+/g, ' ').trim().slice(0, 30); s.outward[k] = (s.outward[k] || 0) + 1; }
       if (/git\s+worktree\s+add/.test(args)) s.worktree = true;
+      if (DATA_RX.test(args)) s.dataReads++;
     } else if (name === 'apply_patch') {
-      for (const m of args.matchAll(/\*\*\* (?:Add|Update) File: ([^\n\\]+)/g)) { const f = norm(m[1].trim()); if (MEM_RX(f)) s.memW.add(f); }
+      for (const m of args.matchAll(/\*\*\* (?:Add|Update) File: ([^\n\\]+)/g)) {
+        const f = norm(m[1].trim());
+        if (MEM_RX(f)) s.memW.add(f); else { s.written.add(f); if (s.edits.length < 2000) s.edits.push({ t: Date.parse(j.timestamp), p: f }); }
+      }
     } else if (/spawn|subagent|delegate/i.test(name)) s.subagents++;
+    if (!CODEX_BUILTIN.test(name) && DATA_RX.test(name)) s.dataReads++;
     if (!CODEX_BUILTIN.test(name) && isOutwardName(name)) { const k = name.replace(/^mcp__/, '').replace(/__|\./g, ' '); s.outward[k] = (s.outward[k] || 0) + 1; }
   }
   return s;
@@ -354,35 +404,36 @@ function followScripts(text, seen = new Set(), depth = 0) {
 const AGENT_CLI_RX = /\b(claude|codex|gemini|cursor-agent|agy|antigravity)(\.exe|\.cmd)?\b/i;
 function schedulers(cwds, skillNames) {
   const out = [];
-  const add = (source, name, text, lastRun) => {
+  const add = (source, name, text, lastRun, times = []) => {
     const full = followScripts(text);
     if (!AGENT_CLI_RX.test(full)) return;
-    out.push({ source, name, lastRun: lastRun || null, ranInWindow: lastRun ? Date.parse(lastRun) >= SINCE : null, commands: scriptMentions(full, skillNames) });
+    out.push({ source, name, lastRun: lastRun || null, ranInWindow: lastRun ? Date.parse(lastRun) >= SINCE : null, commands: scriptMentions(full, skillNames), times: [...new Set(times)].sort() });
   };
+  const hhmm = (h, m) => `${pad(Number(h))}:${pad(Number(m))}`;
   if (process.platform === 'win32') {
     try {
-      const ps = "Get-ScheduledTask | Where-Object { $_.State -ne 'Disabled' -and $_.TaskPath -notlike '\\Microsoft\\*' } | ForEach-Object { $t = $_; $s = ($t.Actions | ForEach-Object { \"$($_.Execute) $($_.Arguments)\" }) -join ' ; '; if ($s -match 'claude|codex|gemini|cursor-agent|\\.ps1|\\.bat|\\.cmd|\\.py|\\.mjs|\\.js|\\.sh') { $i = $t | Get-ScheduledTaskInfo; [pscustomobject]@{ n = $t.TaskName; a = $s; l = $i.LastRunTime.ToString('o') } } } | ConvertTo-Json -Compress";
+      const ps = "Get-ScheduledTask | Where-Object { $_.State -ne 'Disabled' -and $_.TaskPath -notlike '\\Microsoft\\*' } | ForEach-Object { $t = $_; $s = ($t.Actions | ForEach-Object { \"$($_.Execute) $($_.Arguments)\" }) -join ' ; '; if ($s -match 'claude|codex|gemini|cursor-agent|\\.ps1|\\.bat|\\.cmd|\\.py|\\.mjs|\\.js|\\.sh') { $i = $t | Get-ScheduledTaskInfo; [pscustomobject]@{ n = $t.TaskName; a = $s; l = $i.LastRunTime.ToString('o'); r = (($t.Triggers | ForEach-Object { $_.StartBoundary }) -join ',') } } } | ConvertTo-Json -Compress";
       const raw = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 60_000, windowsHide: true }).trim();
       const arr = raw ? [].concat(JSON.parse(raw)) : [];
-      for (const r of arr) add('Windows Task Scheduler', r.n, r.a || '', r.l && !r.l.startsWith('0001') ? r.l : null);
+      for (const r of arr) add('Windows Task Scheduler', r.n, r.a || '', r.l && !r.l.startsWith('0001') ? r.l : null, String(r.r || '').split(',').map((b) => /T(\d\d):(\d\d)/.exec(b)).filter(Boolean).map((m) => hhmm(m[1], m[2])));
     } catch {}
   } else {
     try {
       const cron = execFileSync('crontab', ['-l'], { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] });
-      cron.split('\n').filter((l) => l.trim() && !l.trim().startsWith('#')).forEach((l, i) => add('crontab', `cron line ${i + 1}`, l));
+      cron.split('\n').filter((l) => l.trim() && !l.trim().startsWith('#')).forEach((l, i) => { const f = l.trim().split(/\s+/); add('crontab', `cron line ${i + 1}`, l, null, /^\d+$/.test(f[0]) && /^\d+$/.test(f[1]) ? [hhmm(f[1], f[0])] : []); });
     } catch {}
     const la = path.join(HOME, 'Library', 'LaunchAgents');
     for (const e of lsdir(la)) if (e.name.endsWith('.plist')) add('launchd', e.name.replace(/\.plist$/, ''), readText(path.join(la, e.name)));
   }
   for (const e of lsdir(path.join(CLAUDE, 'scheduled-tasks'))) {
-    if (e.isDirectory()) out.push({ source: 'Claude app scheduled task', name: e.name, lastRun: null, ranInWindow: null, commands: [] });
+    if (e.isDirectory()) out.push({ source: 'Claude app scheduled task', name: e.name, lastRun: null, ranInWindow: null, commands: [], times: [] });
   }
   for (const c of cwds) {
     const wf = path.join(c, '.github', 'workflows');
     for (const e of lsdir(wf)) {
       if (!/\.ya?ml$/.test(e.name)) continue;
       const t = readText(path.join(wf, e.name));
-      if (/anthropics\/claude-code-action|openai\/codex-action|run-gemini-cli|\b(claude|gemini|cursor-agent)\s+(-p|--print)\b|\bcodex\s+exec\b/i.test(t)) out.push({ source: 'GitHub Actions', name: `${path.basename(c)}/${e.name}`, lastRun: null, ranInWindow: null, commands: scriptMentions(t, skillNames) });
+      if (/anthropics\/claude-code-action|openai\/codex-action|run-gemini-cli|\b(claude|gemini|cursor-agent)\s+(-p|--print)\b|\bcodex\s+exec\b/i.test(t)) out.push({ source: 'GitHub Actions', name: `${path.basename(c)}/${e.name}`, lastRun: null, ranInWindow: null, commands: scriptMentions(t, skillNames), times: [] });
     }
   }
   return out;
@@ -451,6 +502,70 @@ const mcp = readMcpServers(cwds);
 const tier2 = mcp.filter((n) => TIER2_RX.test(n)).filter((n) => [...allTools].some((t) => t.toLowerCase().startsWith(`mcp__${n.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}__`)));
 const memoryTier = tier2.length ? 2 : claudeMd.length + memNotes + cursorRules > 0 ? 1 : 0;
 
+// ---------- trust: what happens after an agent runs ----------
+// Your own sessions (not runs of the same agent) within 24 hours after a run count as a fix
+// when you edit a file the run wrote, or when a message of yours names the agent (or a file
+// it wrote) and uses a fixing word. Only counts and dates leave this function.
+const FOLLOW_MS = 24 * 3600_000;
+const GENERIC_FILES = new Set(['readme.md', 'index.html', 'index.json', 'package.json', 'spec.json', 'report.html', 'notes.md', 'todo.md', 'output.md', 'result.json']);
+const yourMsgs = [], yourEdits = [];
+for (const s of main) {
+  if (s.headless) continue;
+  const own = new Set([s.cmd0, s.firstSkill, s.task].filter(Boolean));
+  for (const u of s.userTexts) yourMsgs.push({ ...u, own });
+  for (const e of s.edits) yourEdits.push({ ...e, own });
+}
+const minuteOfDay = (t) => { const d = new Date(t); return d.getHours() * 60 + d.getMinutes(); };
+const toMin = (hm) => { const [h, m] = hm.split(':').map(Number); return h * 60 + m; };
+function trustOf(key, bare, runs, specText, times) {
+  const sorted = [...runs].sort((a, b) => a.first - b.first);
+  const names = new Set([bare, bare.replace(/[-_:]/g, ' ')]);
+  const tok = bare.split(/[-_:\s]+/).filter(Boolean);
+  if (tok.length >= 3) { const tail = tok.slice(-2).join(' '); if (tail.length >= 8) names.add(tail); }
+  const files = new Set(sorted.flatMap((r) => [...r.written]));
+  const baseNames = new Set([...files].map((p) => p.split('/').pop()).filter((b) => b.length >= 8 && !GENERIC_FILES.has(b)));
+  const mentions = (txt) => [...names].some((n) => txt.includes(n)) || [...baseNames].some((b) => txt.includes(b));
+  const runBefore = (t) => { let r = null; for (const x of sorted) { if (x.last <= t) r = x; else break; } return r && t - r.last <= FOLLOW_MS ? r : null; };
+  const fixed = new Map();
+  for (const m of yourMsgs) {
+    if (m.own.has(bare) || m.own.has(key)) continue;
+    if (!FIX_RX.test(m.text) || !mentions(m.text)) continue;
+    const r = runBefore(m.t); if (r && !fixed.has(r)) fixed.set(r, m.t);
+  }
+  for (const e of yourEdits) {
+    if (e.own.has(bare) || e.own.has(key) || !files.has(e.p)) continue;
+    const r = runBefore(e.t); if (r && r.written.has(e.p) && !fixed.has(r)) fixed.set(r, e.t);
+  }
+  const failed = sorted.filter((r) => r.lastEvent === 'toolError' || r.lastEvent === 'apiError' || PROBLEM_RX.test(r.lastText));
+  // on time: within 60 minutes after a scheduled start time
+  let late = null;
+  if (times.length) {
+    const mins = times.map(toMin).sort((a, b) => a - b);
+    late = sorted.filter((r) => { const m = minuteOfDay(r.first); const before = mins.filter((x) => x <= m); const start = before.length ? before[before.length - 1] : mins[mins.length - 1] - 1440; return m - start > 60; }).length;
+  }
+  // its number: the skill names what it measures, a run reads a number source, and its own
+  // replies cite that measure next to a figure
+  const terms = [...new Set([...(specText.match(TERM_RX) || [])].map((x) => x.toLowerCase().replace(/s$/, '')))].slice(0, 12);
+  const termRx = terms.length ? new RegExp(`(\\d[\\d,.]*%?\\s+(?:\\S+\\s+){0,2}(?:${terms.join('|')}))|(?:\\b(?:${terms.join('|')})s?\\b[^\\d\\n]{0,25}\\d)`, 'i') : null;
+  const readsNumber = sorted.filter((r) => r.dataReads > 0).length;
+  const citesNumber = termRx ? sorted.filter((r) => termRx.test(r.agentText)).length : 0;
+  let streak = 0; for (let i = sorted.length - 1; i >= 0 && !fixed.has(sorted[i]); i--) streak++;
+  const n = sorted.length;
+  const why = [];
+  if (n < 4) why.push(`only ${n} ${n === 1 ? 'run' : 'runs'}, 4 needed to judge`);
+  if (fixed.size / n >= 0.1) why.push(`you fixed ${fixed.size} of ${n} runs afterwards`);
+  if (failed.length / n >= 0.1) why.push(`${failed.length} of ${n} runs failed or reported a problem`);
+  if (late !== null && late / n >= 0.1) why.push(`${late} of ${n} runs started over an hour late`);
+  if (!terms.length) why.push('its skill names no measure');
+  else if (citesNumber < half(n) || readsNumber < half(n)) why.push(`works from its number in ${Math.min(citesNumber, readsNumber)} of ${n} runs`);
+  return {
+    runs: n, fixedRuns: fixed.size, fixDates: [...new Set([...fixed.values()].map(dayKey))].sort(), runsSinceLastFix: streak,
+    failedRuns: failed.length, lateRuns: late, scheduledAt: [...new Set(times)].sort(),
+    measures: terms, runsReadingANumber: readsNumber, runsCitingItsNumber: citesNumber,
+    proven: why.length === 0, notProvenBecause: why,
+  };
+}
+
 // schedulers and recurring agents
 const sched = schedulers(cwds, skillNames);
 const groups = new Map();
@@ -467,7 +582,8 @@ const agents = [...groups.values()].map((g) => {
   const bare = g.key.replace(/^(Codex|Cursor|Antigravity|Gemini CLI): /, '');
   const specFile = skillByName.get(bare) || skillByName.get(bare.split(':').pop());
   const specText = specFile ? readText(specFile) : '';
-  const scheduledBy = sched.filter((e) => e.commands.includes(bare) || (e.source === 'Claude app scheduled task' && e.name.toLowerCase() === g.key)).map((e) => `${e.source}: ${e.name}`);
+  const schedEntries = sched.filter((e) => e.commands.includes(bare) || (e.source === 'Claude app scheduled task' && e.name.toLowerCase() === g.key));
+  const scheduledBy = schedEntries.map((e) => `${e.source}: ${e.name}`);
   const days = Object.keys(perDay);
   const weeks = new Set(ss.flatMap((s) => [...s.weeks]));
   const recurring = (days.length >= 2 && median(Object.values(perDay)) <= 4) || scheduledBy.length > 0 || ss.some((s) => s.scheduledOrigin);
@@ -481,6 +597,7 @@ const agents = [...groups.values()].map((g) => {
     lastRun: new Date(Math.max(...ss.map((s) => s.last))).toISOString(),
     projects: [...new Set(ss.map((s) => s.project))],
     memoryFiles: [...new Set(ss.flatMap((s) => [...s.memR, ...s.memW]))],
+    trust: trustOf(g.key, bare, ss, specText, schedEntries.flatMap((e) => e.times || [])),
     _weeks: weeks,
   };
 }).sort((a, b) => b.runs - a.runs);
@@ -488,6 +605,7 @@ const recurring = agents.filter((a) => a.recurring);
 const agentWeeks = new Set(recurring.flatMap((a) => [...a._weeks]));
 const departments = recurring.filter((a) => a.spec);
 const autonomous = departments.filter((a) => a.outwardActions > 0);
+const proven = autonomous.filter((a) => a.trust.proven);
 
 // shared memory between departments
 const pathUsers = new Map();
@@ -530,10 +648,10 @@ L[3] = {
   ],
 };
 L[4] = {
-  status: departments.length >= 2 && departments.filter((d) => d.specHasMetric).length >= half(departments.length) && autonomous.length >= half(departments.length) ? 'reached' : (departments.length || autonomous.length) ? 'pilot' : 'absent',
+  status: departments.length >= 2 && departments.filter((d) => d.specHasMetric).length >= half(departments.length) && proven.length >= half(departments.length) ? 'reached' : (departments.length || autonomous.length) ? 'pilot' : 'absent',
   evidence: [
     `${departments.length} recurring agents run from a written skill, ${departments.filter((d) => d.specHasMetric).length} of them with a metric in the skill`,
-    `${autonomous.length} of them ${autonomous.length === 1 ? 'acts' : 'act'} outside your computer with no one in the session (send, post, publish, push)`,
+    `${autonomous.length} of them ${autonomous.length === 1 ? 'acts' : 'act'} outside your computer with no one in the session (send, post, publish, push), and ${proven.length} ${proven.length === 1 ? 'has' : 'have'} earned it: 4+ runs, fewer than 1 in 10 fixed by you afterwards, failed or late, and working from ${proven.length === 1 ? 'its' : 'their'} number in most runs`,
   ],
 };
 L[5] = {
@@ -559,6 +677,7 @@ const result = {
   memory: { tier: memoryTier, claudeMdFiles: claudeMd.length, memoryNotes: memNotes, sessionsThatUpdatedMemory: memWriteSessions, searchableMemoryServers: tier2, mcpServers: mcp.length },
   schedules: sched,
   agents: agents.map(({ _weeks, memoryFiles, ...a }) => ({ ...a, memoryFilesTouched: memoryFiles.length })),
+  messagesRead: { yours: yourMsgs.length, note: 'read on this computer to find fixes after agent runs; only counts and dates are saved' },
   parallel: { daysWithParallelSessions: parallelDays.size, subagentRuns, worktreeSessions: worktrees, sharedMemoryBetweenAgents: sharedMemory },
   levels: L,
   current,

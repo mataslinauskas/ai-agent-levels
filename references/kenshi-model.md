@@ -33,13 +33,13 @@ The 12 questions Kenshi Arasaki asks of a company run by AI agent departments, a
 | # | Question | Level it belongs to | Where to look in the scan |
 |---|---|---|---|
 | 1 | A real edge the agents amplify | none | Not in the logs. Leave it out unless the person tells you. |
-| 2 | Each department a narrow agent with a clear job | 4 | `agents`: one key per job, `spec` (a written skill) and `specHasMetric` |
+| 2 | Each department a narrow agent with a clear job | 4 | `agents`: one key per job, `spec` (a written skill), `specHasMetric`, and `trust.runsCitingItsNumber` (does it work from that number) |
 | 3 | The core primitives: skills, memory, self-improvement, model per department, schedules | 2-3 | `skills.used`, `memory.sessionsThatUpdatedMemory`, `agents[].models`, `schedules` |
 | 4 | Memory simple, structured and searchable | 2, memory strip | `memory.tier`: 1 = markdown notes, 2 = a searchable memory server in use |
 | 5 | Feedback as principles, not patches | none | Not in the logs. |
-| 6 | Autonomy matched to earned trust | 3-4 | `agents[].outwardActions`: work that leaves the computer with no one in the session |
+| 6 | Autonomy matched to earned trust | 3-4 | `agents[].outwardActions` (work that leaves the computer with no one in the session) against `agents[].trust`: runs you fixed afterwards, failed runs, and runs since your last fix (Kenshi: passable around the 6th, better than a person around the 20th) |
 | 7 | Humans and agents talk like coworkers | 4 | `agents[].outward` keys that post to Slack or another chat |
-| 8 | Always-on, parallel, reproducible infrastructure | 3, 5 | `schedules` (cloud or GitHub Actions beat a laptop), `parallel` |
+| 8 | Always-on, parallel, reproducible infrastructure | 3, 5 | `schedules` (cloud or GitHub Actions beat a laptop), `trust.lateRuns` (a laptop that was closed runs late), `parallel` |
 | 9 | A shared company brain | 5 | `parallel.sharedMemoryBetweenAgents` |
 | 10 | ROI against human headcount | 5 | Not in the logs. Ask only if they want level 5. |
 | 11 | Distribution as its own department | 4 | An agent whose skill is about growth, ads, SEO, outreach or content |

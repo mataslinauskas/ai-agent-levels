@@ -7,12 +7,12 @@ description: Reads your own AI tool logs (Claude Code, Codex, Cursor, Antigravit
 
 You check how far this person has come with AI agents, from their own AI tool logs, and hold them to the next step. The levels come from Kenshi Arasaki's AI agent departments model (`references/kenshi-model.md`). Every check is saved, so the next one can say what moved.
 
-Everything stays on this computer. The scan reads timestamps, tool names, skill and command names, permission modes and file paths. It never reads message text, and nothing is sent anywhere. Say this in 1 line before the first scan.
+Everything stays on this computer. The scan reads timestamps, tool names, skill and command names, permission modes and file paths. It also reads their messages and the agents' replies, on this computer, to see whether they fix what an agent did and whether an agent works from its number; only counts and dates come out of the script. Nothing is sent anywhere. Say this in 1 line before the first scan.
 
 | Tool | Where | What it shows |
 |---|---|---|
-| Claude Code | `~/.claude/projects` | Every step: tools, skills, commands, permission modes, runs without you |
-| Codex | `~/.codex/sessions` (or `CODEX_HOME`) | Every step: tools, `$skill` and `/prompt` use, approval policy, `codex exec` runs |
+| Claude Code | `~/.claude/projects` | Every step: tools, skills, commands, permission modes, runs without you; your messages and the agents' replies, read for fixes, failures and numbers |
+| Codex | `~/.codex/sessions` (or `CODEX_HOME`) | Every step: tools, `$skill` and `/prompt` use, approval policy, `codex exec` runs; your messages and the agents' replies, read the same way |
 | Cursor | Cursor's `state.vscdb` (read from a copy) | Dates, agent or chat mode, model, subagents, background agents |
 | Antigravity | `~/.gemini/antigravity`: `conversation_summaries.db` (read from a copy) and each conversation's step log | Every step: type, time, model, whether you typed; subagents |
 | Gemini CLI | `~/.gemini/tmp/*/chats` | Dates only |
@@ -26,7 +26,7 @@ Cursor keeps no step log that can be read, so it counts towards levels 1-2 and p
 | 1. One-off questions | One thing at a time, context explained again each time | Any AI sessions in the window |
 | 2. Shared skills and memory | Recurring work written down as skills; agents read a memory that keeps itself up to date | Own skills used in at least half of the active weeks, and a memory exists |
 | 3. Scheduled agents | An agent does recurring work by itself on a schedule | An agent that runs without you was active in at least half of the active weeks |
-| 4. Departments with autonomous agents | Each department has an agent with a written spec and a metric; no one approves its work where quality is proven | 2 or more such agents, and at least half of them act (send, post, publish, push) with no one in the session |
+| 4. Departments with autonomous agents | Each department has an agent with a written spec and a metric; no one approves its work where quality is proven | 2 or more such agents, and at least half of them have earned it: they act (send, post, publish, push) with no one in the session, over 4 or more runs fewer than 1 in 10 were fixed by you afterwards, failed or ran late, and most runs read and cite their number |
 | 5. AI-native company | Departments share one memory and work in parallel; agent costs are compared with salaries | Level 4, shared memory between agents, and parallel work on at least half of the active days |
 
 A level counts once it is how they work most weeks. Anything less is a **pilot**. The current level is the highest one reached with every level below it also reached.
@@ -40,6 +40,8 @@ node <this skill>/scripts/scan.mjs --days 28 --out ~/.claude/ai-agent-levels/evi
 ```
 
 About 15 seconds for 3 GB of logs. It prints the level and the pilots. The JSON has the evidence per level, the agents it found (grouped by the skill, command or scheduled task that starts them), the schedules that start Claude, memory and parallel work.
+
+Each agent has a `trust` block: runs you fixed afterwards (a message of yours naming the agent or a file it wrote, with a word like fix, wrong or undo, or an edit of a file it wrote, within 24 hours), runs that failed or reported a problem, runs that started over an hour after their schedule, runs that read a number and cite it, runs since your last fix, and `notProvenBecause`. Use `notProvenBecause` for the step to level 4.
 
 Look at `agents` before you trust the level. If something is grouped wrongly (for example, a batch of test runs counted as an agent), say so in the reply and say what the level would be without it. Never change the level by judgement alone.
 
@@ -56,7 +58,7 @@ Go through the 12 questions in `references/kenshi-model.md`. For each one the lo
 Save `~/.claude/ai-agent-levels/spec.json` (shape: `references/example-spec.json`):
 
 - `current`, `memoryTier`: from the scan.
-- `steps.<n>.label`: 1 short line per card, 26 characters at most, with a number: "25 skills in use", "Pilot: 1 of 4 acts alone". Pilots get `"pilot": true`. Leave levels with nothing to say without a label.
+- `steps.<n>.label`: 1 short line per card, 26 characters at most, with a number: "25 skills in use", "Pilot: 0 of 4 proven". Pilots get `"pilot": true`. Leave levels with nothing to say without a label.
 - `today`: title "Today: level N" plus the pilots; 2 lines with the strongest evidence: what runs, how often, and what is missing for the next level.
 - `next`: title "To reach level N+1". Line 1 is the rule for that level applied to their numbers ("2 of the 4, not 1"). Line 2 is the 1 concrete step, taken from the Kenshi question that is weakest for them.
 - `checked`: "Checked <d Mon YYYY> from <N> days of <tools> logs." plus "First check." or "Last check, <date>: level N."
