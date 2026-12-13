@@ -33,7 +33,7 @@ The 12 questions Kenshi Arasaki asks of a company run by AI agent departments, a
 | # | Question | Level it belongs to | Where to look in the scan |
 |---|---|---|---|
 | 1 | A real edge the agents amplify | none | Not in the logs. Leave it out unless the person tells you. |
-| 2 | Each department a narrow agent with a clear job | 4 | `agents`: one key per job, `spec` (a written skill), `specHasMetric`, and `trust.runsCitingItsNumber` (does it work from that number) |
+| 2 | Each department a narrow agent with a clear job | 4 | `agents`: one key per job, `spec` (a written skill), `specHasMetric`, `trust.workChangedRuns` (a report does the same work every run) and `trust.decisions` (runs where its number led to a decision, judged in step 1b) |
 | 3 | The core primitives: skills, memory, self-improvement, model per department, schedules | 2-3 | `skills.used`, `memory.sessionsThatUpdatedMemory`, `agents[].models`, `schedules` |
 | 4 | Memory simple, structured and searchable | 2, memory strip | `memory.tier`: 1 = markdown notes, 2 = a searchable memory server in use |
 | 5 | Feedback as principles, not patches | none | Not in the logs. |

@@ -18,6 +18,7 @@ const argv = process.argv.slice(2);
 const opt = (k, d) => { const i = argv.indexOf(k); return i >= 0 && argv[i + 1] ? argv[i + 1] : d; };
 const DAYS = Math.max(7, Number(opt('--days', 28)) || 28);
 const OUT = opt('--out', null);
+const DECISIONS = opt('--decisions', null);
 const HOME = os.homedir();
 const CLAUDE = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, '.claude');
 const PROJECTS = path.join(CLAUDE, 'projects');
@@ -51,6 +52,13 @@ const PROBLEM_RX = /\b(could ?n[o']t|could not|failed to|unable to|was ?n[o']t a
 const DATA_RX = /analytics|run_report|stripe|search_?console|webmasters|\bgsc\b|ga4|posthog|mixpanel|amplitude|plausible|metric|stats|insight|report|dashboard|bigquery|kpi|numbers|scoreboard|funnel/i;
 const TERM_RX = /\b(mrr|arr|revenue|sales|clicks?|impressions?|sign-?ups?|visits?|visitors?|views?|users?|customers?|leads?|replies|reply rate|open rate|conversions?|conversion rate|bookings?|calls?|connections?|comments?|followers?|subscribers?|downloads?|installs?|traffic|position|ranking|indexed|spend|roas|cac|churn|tickets?|score)\b/gi;
 const SYSTEM_TAGS_RX = /<(system-reminder|task-notification|local-command-stdout|local-command-stderr|ide_selection|ide_opened_file|pasted_content|teammate-message)\b[^>]*>[\s\S]*?<\/\1[^>]*>/gi;
+// What a run produced, as a set: skills it called, things it sent, and kinds of files it wrote
+// outside temp folders. Digits are masked, so the same daily file counts as the same work.
+const TEMP_RX = /\/(scratchpad|tmp|temp|\.cache|node_modules)\//;
+const kindOf = (p) => { const parts = p.split('/'); const b = parts.pop().replace(/\d+/g, '#'); return (parts.pop() || '').replace(/\d+/g, '#') + '/' + b; };
+// Sentences where an agent puts its number next to a reason or an action.
+const CAUSE_RX = /\b(so|because|since|therefore|which is why|that's why|as a result|given|instead|until|unless)\b/i;
+const ACTION_RX = /\b(rewr|draft|updat|send|sent|publish|paus|stop|skip|rais|lower|mov|add|remov|chang|request|propos|prioriti|focus|cut|doubl|test|switch|start|hold|wait|pick|chose|choos|drop)\w*/i;
 const userText = (j) => {
   const c = j && j.message && j.message.content;
   const raw = typeof c === 'string' ? c : Array.isArray(c) ? c.filter((x) => x && x.type === 'text').map((x) => x.text || '').join('\n') : '';
@@ -78,7 +86,7 @@ async function readSession(file) {
     first: Infinity, last: 0, buckets: new Set(), days: new Set(), weeks: new Set(),
     tools: {}, skills: [], cmd0: null, task: null, promptHash: null, firstSkill: null, commands: new Set(), userSeen: false,
     outward: {}, memW: new Set(), memR: new Set(), worktree: false, subagents: 0, schedTools: 0,
-    written: new Set(), edits: [], userTexts: [], agentText: '', lastText: '', lastEvent: null, dataReads: 0,
+    written: new Set(), edits: [], userTexts: [], agentText: '', lastText: '', lastEvent: null, dataReads: 0, acts: new Set(),
   };
   const rl = readline.createInterface({ input: fs.createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity });
   for await (const line of rl) {
@@ -134,7 +142,7 @@ async function readSession(file) {
       const snip = line.slice(m.index + m[0].length, m.index + m[0].length + 900);
       s.tools[name] = (s.tools[name] || 0) + 1;
       if (name.startsWith('mcp__') && DATA_RX.test(name)) s.dataReads++;
-      if (name === 'Skill') { const k = /"skill":"([^"]+)"/.exec(snip); if (k) { const sk = k[1].toLowerCase(); s.skills.push(sk); if (!s.firstSkill) s.firstSkill = sk; if (DATA_RX.test(sk)) s.dataReads++; } }
+      if (name === 'Skill') { const k = /"skill":"([^"]+)"/.exec(snip); if (k) { const sk = k[1].toLowerCase(); s.skills.push(sk); if (!s.firstSkill) s.firstSkill = sk; if (DATA_RX.test(sk)) s.dataReads++; s.acts.add('skill:' + sk); } }
       else if (name === 'Agent' || name === 'Task') s.subagents++;
       else if (/^(CronCreate|ScheduleWakeup|RemoteTrigger)$/.test(name)) s.schedTools++;
       else if (name === 'EnterWorktree') s.worktree = true;
@@ -143,7 +151,7 @@ async function readSession(file) {
         if (c) {
           const cmd = unq(c[1]);
           const o = SHELL_OUT.exec(cmd);
-          if (o) { const k = 'shell: ' + o[0].replace(/\s+/g, ' ').trim().slice(0, 30); s.outward[k] = (s.outward[k] || 0) + 1; }
+          if (o) { const k = 'shell: ' + o[0].replace(/\s+/g, ' ').trim().slice(0, 30); s.outward[k] = (s.outward[k] || 0) + 1; s.acts.add('send:' + k); }
           if (/git\s+worktree\s+add/.test(cmd)) s.worktree = true;
           if (/\.(mjs|cjs|js|py|sh|ps1)\b/.test(cmd) && DATA_RX.test(cmd)) s.dataReads++;
         }
@@ -152,10 +160,10 @@ async function readSession(file) {
         if (f) {
           const p = norm(unq(f[1]));
           if (MEM_RX(p)) (name === 'Read' ? s.memR : s.memW).add(p);
-          else if (name !== 'Read') { s.written.add(p); if (s.edits.length < 2000) s.edits.push({ t, p }); }
+          else if (name !== 'Read') { s.written.add(p); if (!TEMP_RX.test(p)) s.acts.add('file:' + kindOf(p)); if (s.edits.length < 2000) s.edits.push({ t, p }); }
         }
       }
-      if (isOutwardTool(name)) { const k = name.replace(/^mcp__/, '').replace(/__/g, ' '); s.outward[k] = (s.outward[k] || 0) + 1; }
+      if (isOutwardTool(name)) { const k = name.replace(/^mcp__/, '').replace(/__/g, ' '); s.outward[k] = (s.outward[k] || 0) + 1; s.acts.add('send:' + k); }
     }
   }
   s.headless = HEADLESS.has(s.entry) || s.scheduledOrigin;
@@ -171,7 +179,7 @@ const blank = (tool, id, project) => ({
   first: Infinity, last: 0, buckets: new Set(), days: new Set(), weeks: new Set(),
   tools: {}, skills: [], cmd0: null, task: null, promptHash: null, firstSkill: null, commands: new Set(), userSeen: false,
   outward: {}, memW: new Set(), memR: new Set(), worktree: false, subagents: 0, schedTools: 0,
-  written: new Set(), edits: [], userTexts: [], agentText: '', lastText: '', lastEvent: null, dataReads: 0,
+  written: new Set(), edits: [], userTexts: [], agentText: '', lastText: '', lastEvent: null, dataReads: 0, acts: new Set(),
 });
 const touch = (s, t, fine = true) => {
   if (!(t >= SINCE) || t > NOW + 864e5) return false;
@@ -215,17 +223,17 @@ async function readCodexSession(file) {
     const args = String(p.arguments ?? p.input ?? (p.action ? JSON.stringify(p.action) : ''));
     if (/^(exec_command|shell|shell_command|local_shell_call|unified_exec)$/.test(name)) {
       const o = SHELL_OUT.exec(args);
-      if (o) { const k = 'shell: ' + o[0].replace(/\s+/g, ' ').trim().slice(0, 30); s.outward[k] = (s.outward[k] || 0) + 1; }
+      if (o) { const k = 'shell: ' + o[0].replace(/\s+/g, ' ').trim().slice(0, 30); s.outward[k] = (s.outward[k] || 0) + 1; s.acts.add('send:' + k); }
       if (/git\s+worktree\s+add/.test(args)) s.worktree = true;
       if (DATA_RX.test(args)) s.dataReads++;
     } else if (name === 'apply_patch') {
       for (const m of args.matchAll(/\*\*\* (?:Add|Update) File: ([^\n\\]+)/g)) {
         const f = norm(m[1].trim());
-        if (MEM_RX(f)) s.memW.add(f); else { s.written.add(f); if (s.edits.length < 2000) s.edits.push({ t: Date.parse(j.timestamp), p: f }); }
+        if (MEM_RX(f)) s.memW.add(f); else { s.written.add(f); if (!TEMP_RX.test(f)) s.acts.add('file:' + kindOf(f)); if (s.edits.length < 2000) s.edits.push({ t: Date.parse(j.timestamp), p: f }); }
       }
     } else if (/spawn|subagent|delegate/i.test(name)) s.subagents++;
     if (!CODEX_BUILTIN.test(name) && DATA_RX.test(name)) s.dataReads++;
-    if (!CODEX_BUILTIN.test(name) && isOutwardName(name)) { const k = name.replace(/^mcp__/, '').replace(/__|\./g, ' '); s.outward[k] = (s.outward[k] || 0) + 1; }
+    if (!CODEX_BUILTIN.test(name) && isOutwardName(name)) { const k = name.replace(/^mcp__/, '').replace(/__|\./g, ' '); s.outward[k] = (s.outward[k] || 0) + 1; s.acts.add('send:' + k); }
   }
   return s;
 }
@@ -515,6 +523,22 @@ for (const s of main) {
   for (const u of s.userTexts) yourMsgs.push({ ...u, own });
   for (const e of s.edits) yourEdits.push({ ...e, own });
 }
+// Claude's judgement of each agent's decision sentences, from a file it writes
+// (see SKILL.md): { "<agent key>": { "judgedRuns": 12, "runsWithDecision": 7 } }
+const DECIDED = (() => { if (!DECISIONS) return {}; try { return JSON.parse(readText(path.resolve(DECISIONS)) || '{}'); } catch { return {}; } })();
+const VARY_MIN = 0.3;
+const jaccardDist = (a, b) => { if (!a.size && !b.size) return 0; let i = 0; for (const x of a) if (b.has(x)) i++; return 1 - i / (a.size + b.size - i); };
+const clean = (x) => x.replace(/[*_`#>|]+/g, ' ').replace(/^\s*[-•\d.)]+\s+/, '').replace(/\s+/g, ' ').trim();
+function decisionSentences(text, termRx) {
+  if (!termRx || !text) return [];
+  const out = [];
+  for (const raw of text.split(/(?<=[.!?])\s+|\n+/)) {
+    const x = clean(raw);
+    if (x.length < 20 || !termRx.test(x) || !(CAUSE_RX.test(x) || ACTION_RX.test(x))) continue;
+    out.push({ x: x.length > 220 ? x.slice(0, 217).replace(/\s\S*$/, '') + '...' : x, cause: CAUSE_RX.test(x) });
+  }
+  return [...new Map(out.sort((a, b) => b.cause - a.cause).map((o) => [o.x, o.x])).values()].slice(0, 3);
+}
 const minuteOfDay = (t) => { const d = new Date(t); return d.getHours() * 60 + d.getMinutes(); };
 const toMin = (hm) => { const [h, m] = hm.split(':').map(Number); return h * 60 + m; };
 function trustOf(key, bare, runs, specText, times) {
@@ -551,17 +575,37 @@ function trustOf(key, bare, runs, specText, times) {
   const citesNumber = termRx ? sorted.filter((r) => termRx.test(r.agentText)).length : 0;
   let streak = 0; for (let i = sorted.length - 1; i >= 0 && !fixed.has(sorted[i]); i--) streak++;
   const n = sorted.length;
+  // a report does the same work every run; an agent that decides from its number does not
+  // compare each run that produced something with the one before it that did
+  const producing = sorted.filter((r) => r.acts.size);
+  const pairs = Math.max(0, producing.length - 1);
+  let changed = 0; for (let i = 1; i < producing.length; i++) if (jaccardDist(producing[i - 1].acts, producing[i].acts) >= VARY_MIN) changed++;
+  const varies = pairs >= 1 && changed >= Math.ceil(pairs / 3);
+  // the agent's own sentences that put its number next to a reason or an action, from its
+  // last 12 runs, for Claude to judge
+  const recent = sorted.slice(-12);
+  const candidates = recent.map((r) => ({ date: dayKey(r.first), sentences: decisionSentences(r.agentText, termRx) }));
+  const judged = DECIDED[key] || DECIDED[bare] || null;
+  const judgedRuns = judged ? Number(judged.judgedRuns) || recent.length : 0;
+  const decisionRuns = judged ? Number(judged.runsWithDecision) || 0 : null;
   const why = [];
   if (n < 4) why.push(`only ${n} ${n === 1 ? 'run' : 'runs'}, 4 needed to judge`);
   if (fixed.size / n >= 0.1) why.push(`you fixed ${fixed.size} of ${n} runs afterwards`);
   if (failed.length / n >= 0.1) why.push(`${failed.length} of ${n} runs failed or reported a problem`);
   if (late !== null && late / n >= 0.1) why.push(`${late} of ${n} runs started over an hour late`);
   if (!terms.length) why.push('its skill names no measure');
-  else if (citesNumber < half(n) || readsNumber < half(n)) why.push(`works from its number in ${Math.min(citesNumber, readsNumber)} of ${n} runs`);
+  if (pairs >= 1 && !varies) why.push(`its work changed from the run before in only ${changed} of ${pairs} runs, like a report`);
+  else if (n >= 2 && !pairs) why.push('too few runs that produced something to compare');
+  if (terms.length && !judged) why.push('its decisions are not judged yet (decisionCandidates, then --decisions)');
+  else if (judged && decisionRuns < half(judgedRuns)) why.push(`a decision based on its number in ${decisionRuns} of ${judgedRuns} runs`);
   return {
     runs: n, fixedRuns: fixed.size, fixDates: [...new Set([...fixed.values()].map(dayKey))].sort(), runsSinceLastFix: streak,
     failedRuns: failed.length, lateRuns: late, scheduledAt: [...new Set(times)].sort(),
     measures: terms, runsReadingANumber: readsNumber, runsCitingItsNumber: citesNumber,
+    workChangedRuns: pairs ? `${changed} of ${pairs}` : null,
+    decisions: judged ? { judgedRuns, runsWithDecision: decisionRuns } : null,
+    decisionCandidates: candidates.filter((c) => c.sentences.length),
+    decisionCandidateRuns: candidates.length,
     proven: why.length === 0, notProvenBecause: why,
   };
 }
@@ -651,7 +695,7 @@ L[4] = {
   status: departments.length >= 2 && departments.filter((d) => d.specHasMetric).length >= half(departments.length) && proven.length >= half(departments.length) ? 'reached' : (departments.length || autonomous.length) ? 'pilot' : 'absent',
   evidence: [
     `${departments.length} recurring agents run from a written skill, ${departments.filter((d) => d.specHasMetric).length} of them with a metric in the skill`,
-    `${autonomous.length} of them ${autonomous.length === 1 ? 'acts' : 'act'} outside your computer with no one in the session (send, post, publish, push), and ${proven.length} ${proven.length === 1 ? 'has' : 'have'} earned it: 4+ runs, fewer than 1 in 10 fixed by you afterwards, failed or late, and working from ${proven.length === 1 ? 'its' : 'their'} number in most runs`,
+    `${autonomous.length} of them ${autonomous.length === 1 ? 'acts' : 'act'} outside your computer with no one in the session (send, post, publish, push), and ${proven.length} ${proven.length === 1 ? 'has' : 'have'} earned it: 4+ runs, fewer than 1 in 10 fixed by you afterwards, failed or late, work that changes between runs, and a decision based on ${proven.length === 1 ? 'its' : 'their'} number in most runs`,
   ],
 };
 L[5] = {
@@ -677,7 +721,8 @@ const result = {
   memory: { tier: memoryTier, claudeMdFiles: claudeMd.length, memoryNotes: memNotes, sessionsThatUpdatedMemory: memWriteSessions, searchableMemoryServers: tier2, mcpServers: mcp.length },
   schedules: sched,
   agents: agents.map(({ _weeks, memoryFiles, ...a }) => ({ ...a, memoryFilesTouched: memoryFiles.length })),
-  messagesRead: { yours: yourMsgs.length, note: 'read on this computer to find fixes after agent runs; only counts and dates are saved' },
+  messagesRead: { yours: yourMsgs.length, note: 'your messages are read on this computer to find fixes after agent runs; only counts and dates are saved. agents[].trust.decisionCandidates keeps short sentences from the agents\' own replies for Claude to judge.' },
+  decisionsFile: DECISIONS || null,
   parallel: { daysWithParallelSessions: parallelDays.size, subagentRuns, worktreeSessions: worktrees, sharedMemoryBetweenAgents: sharedMemory },
   levels: L,
   current,

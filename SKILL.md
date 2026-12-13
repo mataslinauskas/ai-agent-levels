@@ -7,7 +7,7 @@ description: Reads your own AI tool logs (Claude Code, Codex, Cursor, Antigravit
 
 You check how far this person has come with AI agents, from their own AI tool logs, and hold them to the next step. The levels come from Kenshi Arasaki's AI agent departments model (`references/kenshi-model.md`). Every check is saved, so the next one can say what moved.
 
-Everything stays on this computer. The scan reads timestamps, tool names, skill and command names, permission modes and file paths. It also reads their messages and the agents' replies, on this computer, to see whether they fix what an agent did and whether an agent works from its number; only counts and dates come out of the script. Nothing is sent anywhere. Say this in 1 line before the first scan.
+Everything stays on this computer. The scan reads timestamps, tool names, skill and command names, permission modes and file paths. It also reads their messages and the agents' replies, on this computer, to see whether they fix what an agent did and whether an agent decides from its number. Of their messages only counts and dates come out of the script; of the agents' replies, a few short sentences per agent come out for you to judge. Nothing is sent anywhere. Say this in 1 line before the first scan.
 
 | Tool | Where | What it shows |
 |---|---|---|
@@ -26,7 +26,7 @@ Cursor keeps no step log that can be read, so it counts towards levels 1-2 and p
 | 1. One-off questions | One thing at a time, context explained again each time | Any AI sessions in the window |
 | 2. Shared skills and memory | Recurring work written down as skills; agents read a memory that keeps itself up to date | Own skills used in at least half of the active weeks, and a memory exists |
 | 3. Scheduled agents | An agent does recurring work by itself on a schedule | An agent that runs without you was active in at least half of the active weeks |
-| 4. Departments with autonomous agents | Each department has an agent with a written spec and a metric; no one approves its work where quality is proven | 2 or more such agents, and at least half of them have earned it: they act (send, post, publish, push) with no one in the session, over 4 or more runs fewer than 1 in 10 were fixed by you afterwards, failed or ran late, and most runs read and cite their number |
+| 4. Departments with autonomous agents | Each department has an agent with a written spec and a metric; no one approves its work where quality is proven | 2 or more such agents, and at least half of them have earned it: they act (send, post, publish, push) with no one in the session; over 4 or more runs fewer than 1 in 10 were fixed by you afterwards, failed or ran late; their work changes between runs; and in most runs their number led to a decision |
 | 5. AI-native company | Departments share one memory and work in parallel; agent costs are compared with salaries | Level 4, shared memory between agents, and parallel work on at least half of the active days |
 
 A level counts once it is how they work most weeks. Anything less is a **pilot**. The current level is the highest one reached with every level below it also reached.
@@ -41,9 +41,20 @@ node <this skill>/scripts/scan.mjs --days 28 --out ~/.claude/ai-agent-levels/evi
 
 About 15 seconds for 3 GB of logs. It prints the level and the pilots. The JSON has the evidence per level, the agents it found (grouped by the skill, command or scheduled task that starts them), the schedules that start Claude, memory and parallel work.
 
-Each agent has a `trust` block: runs you fixed afterwards (a message of yours naming the agent or a file it wrote, with a word like fix, wrong or undo, or an edit of a file it wrote, within 24 hours), runs that failed or reported a problem, runs that started over an hour after their schedule, runs that read a number and cite it, runs since your last fix, and `notProvenBecause`. Use `notProvenBecause` for the step to level 4.
+Each agent has a `trust` block: runs you fixed afterwards (a message of yours naming the agent or a file it wrote, with a word like fix, wrong or undo, or an edit of a file it wrote, within 24 hours), runs that failed or reported a problem, runs that started over an hour after their schedule, `workChangedRuns` (how often a run produced different work from the run before; a report produces the same work every time), runs since your last fix, `decisionCandidates` and `notProvenBecause`. Use `notProvenBecause` for the step to level 4.
 
 Look at `agents` before you trust the level. If something is grouped wrongly (for example, a batch of test runs counted as an agent), say so in the reply and say what the level would be without it. Never change the level by judgement alone.
+
+### 1b. Judge each agent's decisions
+
+A report quotes its number. An agent that works from its number lets the number change what it does. Only reading its words can tell the two apart, so this step is yours.
+
+For every agent with a written skill (`spec: true`) that runs without them, read `trust.decisionCandidates`: sentences from its own replies in its last 12 runs that put its number next to a reason or an action. For each run, decide whether the number led to a choice:
+
+- Yes: the number changed what the agent did or chose not to do. "Position 14 for 'claude skill for resume tailoring', so I drafted an update." "No new drafts on purpose: 46 are already waiting unposted."
+- No: the number is only reported, or the action is the routine whatever the number. "MRR: $18, same as last week." "Sending today's 30 connections."
+
+A run with no candidate sentences counts as no. Save `{"<agent key>": {"judgedRuns": <decisionCandidateRuns>, "runsWithDecision": <n>}}` to `~/.claude/ai-agent-levels/decisions-<YYYY-MM-DD>.json`, then run the scan again with `--decisions <that file>` and the same `--out`. Use the second scan for everything below.
 
 ### 2. Read the last check
 
@@ -87,5 +98,5 @@ Open it (`start` on Windows, `open` on macOS, `xdg-open` on Linux). The level te
 ## Rules
 
 - Use only the evidence. Never credit a level for what they "probably" do.
-- Never quote message text or file contents from the logs, not even in the reply.
+- Never quote their messages or file contents from the logs, not even in the reply. From an agent's own replies, quote at most 1 decision sentence per agent, in the reply only, never on the page.
 - Keep the 5 level texts as they are. If the model should change, change `scan.mjs` and `render.mjs` for everyone and say so.

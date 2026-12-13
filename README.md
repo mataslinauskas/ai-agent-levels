@@ -16,7 +16,7 @@ It needs Node 18 or newer. Reading Cursor and Antigravity needs Node 22.13 or ne
 
 ## What it reads
 
-Everything stays on your computer. The scan reads timestamps, tool names, skill and command names, permission modes and file paths. It also reads your messages and the agents' replies, on your computer, to see whether you fix what an agent did and whether an agent works from its number. Only counts and dates come out of the script, and it sends nothing anywhere.
+Everything stays on your computer. The scan reads timestamps, tool names, skill and command names, permission modes and file paths. It also reads your messages and the agents' replies, on your computer, to see whether you fix what an agent did and whether an agent decides from its number. Of your messages only counts and dates come out of the script. Of the agents' replies, a few sentences where an agent puts its number next to an action come out, and Claude judges whether the number led to a decision or was only reported. The script sends nothing anywhere.
 
 | Tool | What the scan can see |
 |---|---|
@@ -35,7 +35,7 @@ It also looks for schedules that start an agent: Windows Task Scheduler, cron, l
 | 1. One-off questions | One thing at a time, with the context explained again each time | You use AI at all |
 | 2. Shared skills and memory | Recurring work is written down as skills, and agents read a memory that keeps itself up to date | Your own skills are used in at least half of your active weeks, and a memory exists |
 | 3. Scheduled agents | An agent does recurring work by itself on a schedule | An agent that runs without you is active in at least half of your weeks |
-| 4. Departments with autonomous agents | Each department has an agent with a written spec and a metric, and no one approves its work where quality is proven | 2 or more such agents, and at least half of them have earned it: they act (send, post, publish, push) with no one in the session, over 4 or more runs fewer than 1 in 10 were fixed by you afterwards, failed or ran late, and most runs read and cite their number |
+| 4. Departments with autonomous agents | Each department has an agent with a written spec and a metric, and no one approves its work where quality is proven | 2 or more such agents, and at least half of them have earned it: they act (send, post, publish, push) with no one in the session; over 4 or more runs fewer than 1 in 10 were fixed by you afterwards, failed or ran late; their work changes between runs; and in most runs their number led to a decision |
 | 5. AI-native company | Departments share one memory and work in parallel | Level 4, shared memory between agents, and parallel work on at least half of your active days |
 
 A level counts once it is how you work most weeks. Anything less is a pilot. The rules are in `scripts/scan.mjs`, so you can check them or argue with them.
